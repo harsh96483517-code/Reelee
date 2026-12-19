@@ -1,17 +1,25 @@
 name: Build APK
-on: [push, workflow_dispatch]
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '21' }
-      - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          distribution: temurin
+          java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - run: sdkmanager 'platforms;android-37.1' 'ndk;27.1.12297006' 'cmake;3.22.1'
-      - run: bash ./gradlew :app:assembleDebug
+        with:
+          gradle-version: 8.9
+      - name: Build APK
+        run: gradle assembleRelease --stacktrace -PgithubRepo=${{ github.repository }} -PappCode=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
-        with: { name: apk, path: app/build/outputs/apk/debug/app-debug.apk }
+        with:
+          name: ReelVault-apk
+          path: app/build/outputs/apk/release/app-release.apk

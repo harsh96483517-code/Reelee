@@ -1,180 +1,102 @@
-# Glasmio
+# ReelVault — Your Reels. Your Phone. Always Offline.
 
-**English** | [简体中文](README.zh-CN.md)
+Offline vertical-reels player for videos already on your phone. No internet permission, no login, no ads.
+Originals are only ever read — never modified or deleted.
 
-A Jetpack Compose UI framework bringing a faithful 1:1 recreation of iOS 27 Liquid Glass, animations, controls, and interactions to Android.
+## Build (Android Studio)
+1. Install Android Studio (Ladybug 2024.2+ or newer) with JDK 17 and Android SDK 35.
+2. File ▸ Open ▸ select this `ReelVault` folder, wait for Gradle sync (needs internet once to download libraries).
+3. Run ▸ Run 'app' on your phone (USB debugging on), or Build ▸ Build APK(s).
+4. Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
+   Command line: `./gradlew assembleDebug` (run `gradle wrapper --gradle-version 8.9` once if no wrapper script).
 
-Glasmio is an independent third-party implementation built from research into iOS UI and interaction. It recreates glass rendering and optical refraction, motion and navigation transitions, gestures, and component behavior. Glasmio owns presentation and interaction; your application owns data, navigation, preferences, and font resources.
+## Features
+- Home: thumbnails, duration, filename, search, sort (newest/oldest/name), grid/list, continue watching
+- Reels player (Media3 ExoPlayer): swipe up/down, tap pause, double-tap like, like/save/share/more,
+  progress seek, speed 0.5–2x, volume, full-screen, caption editing, saved position, loop or auto-next
+- Library: MediaStore auto-scan (Download, Movies, Instagram, WhatsApp Video…), folder list, SAF folder picker, refresh
+- Favorites: save/remove, "Play all" continuous playback
+- Profile: your name, @username, bio, photo (shown on your reels), library stats
+- Settings: system/dark/light theme, auto-scan, remember last video, loop, default speed, folders, clear cache
+- Liquid-glass UI with Haze blur (Android 12+; older versions fall back to frosted tint), spring animations
 
-## Research and recreation
+## Player upgrades (3.6)
+- **Subtitles**: external SRT, ASS/SSA (and VTT) loaded from storage, auto-detected next to the video when Android allows
+  (folders added with the folder picker, or files the app can see), remembered per video; embedded tracks are listed too.
+  ON/OFF, size, colour, background opacity, Top/Center/Bottom. Files are converted to UTF-8 (UTF-16/BOM/Windows-1252 handled)
+  so Hindi, Arabic, CJK etc. display correctly. Drawn with Compose text from ExoPlayer cues.
+- **Brightness gesture**: swipe up/down on the left ~30% of the video (between the top bar and the bottom controls).
+  Window-level only, floating % indicator, reset when you leave the player.
+- **Background audio**: one shared ExoPlayer (`PlayerHub`) wrapped by `PlaybackService` (MediaSessionService). Notification with
+  title, thumbnail, previous / play-pause / next; lock-screen and Bluetooth controls; audio focus + noisy-headphone handling.
+  Back button / hiding a reel / swiping the app away stops it. Toggle in Settings or the reel's More menu.
+- **Picture-in-Picture**: PiP button in the player, play/pause inside the window, aspect ratio from the video, auto-enter on Home
+  (Android 12+ via setAutoEnterEnabled, Android 8-11 via onUserLeaveHint), restores full screen on expand, pauses when the window is dismissed.
+- Permissions added: FOREGROUND_SERVICE, FOREGROUND_SERVICE_MEDIA_PLAYBACK, POST_NOTIFICATIONS (asked once on Android 13+), WAKE_LOCK.
 
-Glasmio combines iOS runtime analysis, UIKit and SwiftUI inspection, design references, and physical-device captures to reconstruct the visual and interactive behavior of iOS 27 on Android.
+## Low-RAM design (6 GB phones)
+- ExoPlayer streams from disk, small buffers, one player instance, next item only
+- Coil: 10 % memory cache, RGB565, 150 MB disk thumbnail cache
+- Blur is used only on the header, nav bar and Settings/Profile cards; video grid cards use cheap tint + border
+- Reels player has no live blur (video surface) — glass there is a translucent frosted tint
 
-- **Liquid Glass:** An Android rendering pipeline translates recovered material equations and measured recipes into backdrop sampling, blur, optical refraction, highlights, shadows, tint, and HDR-aware effects. Control lenses and liquid menu morphs have their own material behavior. See [native material rendering](docs/native-materials.md).
-- **Motion and interaction:** Navigation transitions, collapsing headers, gestures, menus, and sheets use motion and interaction models informed by native analysis and captures, including spring response and gesture release behavior. See the [navigation](docs/ios-navigation-motion.md), [sheet](docs/ios-sheet-motion.md), and [menu](docs/dropdown-motion.md) references.
-- **Components:** Controls, lists, typography, text selection, and other surfaces bring the researched geometry and behavior into Jetpack Compose. See the [design reference](docs/design-reference.md) and [component catalog](docs/components.md).
+## Notes
+- Permission: READ_MEDIA_VIDEO (Android 13+) / READ_EXTERNAL_STORAGE (≤12). Extra folders use the system picker.
+- Haze is pinned to 1.0.2. If a future version changes `hazeChild`/`HazeStyle`, adjust `Glass.kt` only.
+- Package: `com.reelvault.app`, minSdk 26, target/compile SDK 35.
 
-Glasmio implements these effects and interactions independently for Android; it does not execute Apple's Metal binaries. Host applications can supply their own fonts and symbols.
+## Logo
+Original ReelVault mark: a vault-dial ring (gap + pink indicator dot) around a "V" that is also a play
+button turned downward, with a small play cut-out inside. Files: `res/drawable/ic_launcher_foreground.xml`,
+`res/drawable/ic_logo_mark.xml` (used in the app header). The adaptive icon also has a monochrome layer.
 
-## Showcase
+## Build on GitHub (no PC needed)
+1. Create a new GitHub repo and upload the *contents* of this folder (app/, build.gradle.kts, .github/ …).
+2. Open the **Actions** tab ▸ "Build debug APK" ▸ **Run workflow** (it also runs on every push).
+3. When it turns green, open the run ▸ **Artifacts** ▸ download `ReelVault-debug-apk`, unzip, install `app-debug.apk`.
 
-| Component catalog | Materials · Light | Materials · Dark |
-| --- | --- | --- |
-| ![Glasmio component catalog](docs/images/showcase/home-light.webp) | ![Liquid Glass materials in light mode](docs/images/showcase/materials-light.webp) | ![Liquid Glass materials in dark mode](docs/images/showcase/materials-dark.webp) |
+## If the app closes on open
+The next launch shows the crash text on screen (Copy error / Retry in safe mode). Send that text to get a fix.
 
-| Controls | Lists | Sheet |
-| --- | --- | --- |
-| ![Switches and sliders](docs/images/showcase/controls.webp) | ![Grouped lists](docs/images/showcase/lists.webp) | ![Glasmio sheet](docs/images/showcase/sheet-open.webp) |
 
-| Home to Lists | Navigation drag | Navigation scroll · fast and slow |
-| --- | --- | --- |
-| ![Header transition between Home and Lists](docs/images/showcase/header-transition.gif) | ![Navigation selection drag and contact with Search](docs/images/showcase/navigation-drag.gif) | ![Navigation bar collapsing and expanding during fast and slow scrolls](docs/images/showcase/navigation-scroll.gif) |
+## Releases & in-app updates
+- CI signs every APK with the fixed key in `app/reelvault.keystore`, so updates install over the old version.
+  (Builds signed with an older random debug key must be uninstalled once.)
+- To ship an update: GitHub ▸ Releases ▸ Draft a new release ▸ create tag like `v1.1` ▸ Publish.
+  `release.yml` builds the APK and attaches it. Installed apps (with internet) show an "Update available" popup.
+- The repo is read from CI automatically; you can also type it in Settings ▸ App updates. The repo must be public.
+- INTERNET is only used for that update check/download. Android will ask once to "allow install unknown apps".
+- Security note: the keystore is committed for convenience. For a public repo, move it to GitHub Secrets later.
 
-| Sheet gestures | Text selection toolbar | Liquid menu |
-| --- | --- | --- |
-| ![Sheet opening, expanding and dismissing](docs/images/showcase/sheet-motion.gif) | ![Text selection and expanded editing toolbar](docs/images/showcase/text-toolbar.gif) | ![Liquid menu opening and closing](docs/images/showcase/menu.gif) |
+## Dock & Reels
+Bottom dock is icons only. The center ▶ button starts Reels directly; Settings ▸ Direct Reels button
+chooses Random or In order (continues from last played when "Remember last played" is on).
 
-All six libraries share version `0.1.6` and the Maven group `io.github.neoruaa.glasmio`.
 
-## Demo app
+## Hidden videos, app lock, black & white theme
+- Long-press any video (Home or Favorites) to select several. Top bar: select all, favorite, **hide**.
+  Hidden videos vanish from Home, Library counts, Favorites, search, stats and random Reels.
+  They live only in Profile ▸ Hidden vault (opens after pattern or fingerprint). Select there to Unhide.
+- Hiding is inside ReelVault only: the original files are not moved or changed, so phone Gallery / file managers can still show them.
+- Settings ▸ App lock: set a pattern (draw twice), optional fingerprint, auto-lock delay (instantly / 1 min / 5 min),
+  change or remove. 5 wrong patterns = 30 second wait. With a lock set, the "recent apps" preview is hidden and the vault blocks screenshots.
+- The whole UI is black & white (dark = black with white accents, light = clean white cards with black accents).
+- Database upgraded to v2 (adds `hidden`); existing favorites and positions are kept.
 
-[Download the Demo APK](https://github.com/NEORUAA/Glasmio/releases/latest/download/Glasmio-demo.apk)
 
-The Demo requires Android 12 (API 31) or newer. SFCompose draws its icons, and the APK packages the symbols referenced in the library and Demo sources. It also bundles SF Pro upright and italic fonts for text.
+## Logo & liquid-water feel
+- App icon (outer) = your full "Reel" logo on white; in-app header (inner) = the "Reel" chrome wordmark only (no text).
+  The wordmark has a dark-theme variant (inverted) so it stays visible on black.
+  Files: `res/drawable-nodpi/wordmark_light.png`, `wordmark_dark.png`, `logo_app.png`, `ic_launcher_foreground.png`.
+- Every pressable control squashes elastically and sends a water ripple from the touch point.
+- Tabs switch with a springy scale-in; the dock lens stretches like a water drop as it moves;
+  videos glide into their new places with a bounce when you hide/unhide/sort.
 
-The `glasmio-icons` AAR includes the complete public catalog of static SF Symbols. Apps can render these icons by name with `SfIcon` without bundling SF Pro.
 
-## Modules
-
-| Artifact | Provides |
-| --- | --- |
-| `glasmio-core` | Light/dark themes, colors, typography, continuous shapes, spacing, motion |
-| `glasmio-glass` | Backdrop recording, blur, refraction, highlights, shadows, liquid menu morphs |
-| `glasmio-ui` | Buttons, switches, sliders, fields, lists, menus, alerts, sheets, toolbars, navigation |
-| `glasmio-scaffold` | Insets, collapsing titles, lazy pages, overscroll, refresh, sheet state |
-| `glasmio-preference` | Preference rows, switches, choices, and validated text editing |
-| `glasmio-icons` | SFCompose symbols, SF Pro metrics and aliases, replaceable icon resolver |
-| `sample` | Interactive component catalog with light/dark, RTL, and reduced-transparency modes |
-
-UI dependencies expose their underlying modules transitively. Add the highest-level modules you use.
-
-`glasmio-glass` owns backdrop recording and material rendering under `io.github.neoruaa.glasmio.glass.render`; no separate Kyant Backdrop dependency is required. Direct consumers must migrate imports to that namespace. Continuous-shape dependencies and existing third-party attributions remain in place.
-
-## Build and run
-
-Requires JDK 21, Android SDK 37.1, NDK `27.1.12297006`, and CMake `3.22.1`. Source builds support Android 12 (API 31) or newer. On Android 12 and 12L, glass uses standard blur and simpler materials. AGSL refraction and related shader effects require API 33. The repository includes its Gradle wrapper.
-
-```sh
-./gradlew :sample:assembleDebug testDebugUnitTest lintDebug
-adb install -r sample/build/outputs/apk/debug/sample-debug.apk
-```
-
-Run the component behavior tests on an Android device or emulator:
-
-```sh
-./gradlew :sample:connectedDebugAndroidTest
-```
-
-The sample demonstrates materials, controls, navigation, lists, preferences, text styles, search, menus, and sheets. Its Home, Materials, Settings, and About tabs share a navigation bar with a separate floating search control. Each page owns its collapsing title and progressive edge blur; only the top toolbar buttons are shared between destinations. Root tabs fade between destinations; detail pages use Glasmio's iOS-style transitions and swipe-back interaction. It builds independently of MeiloX.
-
-Settings contains persistent options that affect the Demo, including HDR Effects and FPS Counter, both off by default. The counter shows rendered-window FPS and the recent 1% Low without requesting extra animation frames. Preference component examples live in Controls under Preference Rows.
-
-Pass the paths to the SF Pro upright and italic fonts when building the Demo.
-
-```sh
-./gradlew :sample:assembleDemo \
-  "-Pglasmio.symbolFont=/absolute/path/SF Pro.ttf" \
-  "-Pglasmio.italicFont=/absolute/path/SF-Pro-Italic.ttf"
-adb install -r sample/build/outputs/apk/demo/sample-demo.apk
-```
-
-Both font properties are required for Demo builds; packaging fails when either is missing. The Demo uses release optimizations and the debug signing key, with the same application ID as the sample.
-
-You can also set these properties in the root `local.properties`, which Git ignores. Debug builds can omit the fonts and use system typography. Both builds use SFCompose to draw icons. When SF Pro is available, the sample uses it for text weight and optical size and aligns icons using its glyph metrics.
-
-## Use in an application
-
-Enable Google Maven and Maven Central in your application's settings:
-
-```kotlin
-dependencyResolutionManagement {
-    repositories { google(); mavenCentral() }
-}
-```
-
-Then declare the modules you need:
-
-```kotlin
-dependencies {
-    implementation("io.github.neoruaa.glasmio:glasmio-scaffold:0.1.6")
-    implementation("io.github.neoruaa.glasmio:glasmio-preference:0.1.6")
-}
-```
-
-Install the theme and an explicit backdrop host. Keep the sampled background separate from glass controls:
-
-```kotlin
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import io.github.neoruaa.glasmio.core.*
-import io.github.neoruaa.glasmio.glass.*
-import io.github.neoruaa.glasmio.ui.*
-
-@Composable
-fun GreetingScreen() {
-    GlasmioTheme {
-        val colors = GlasmioTheme.colors
-        GlasmioBackdropHost(
-            modifier = Modifier.fillMaxSize(),
-            sampledContent = {
-                Box(Modifier.fillMaxSize().background(colors.groupedBackground))
-            },
-            overlayContent = {
-                var enabled by remember { mutableStateOf(true) }
-                Column(Modifier.safeDrawingPadding().padding(24.dp)) {
-                    Text("Hello, Glasmio", style = GlasmioTheme.typography.headlineLarge)
-                    Spacer(Modifier.height(24.dp))
-                    GlasmioSwitch(checked = enabled, onCheckedChange = { enabled = it })
-                }
-            },
-        )
-    }
-}
-```
-
-Every rounded theme surface uses `ContinuousRoundedRectangle`. Capsules retain their continuous outline. Customize `GlasmioShapes`, `GlassDimensions`, or the supplied typography without replacing the component system.
-
-## SF Symbols throughout the application
-
-`SfIcon` renders SFCompose symbols directly, including inside Glasmio controls. The published library includes the public static catalog and supports runtime symbol names without an app Gradle plugin. If your app already uses SF Pro, provide its Typeface to preserve glyph measurements and render font-only symbols.
-
-```kotlin
-val context = LocalContext.current
-val symbolTypeface = remember(context.applicationContext) {
-    ResourcesCompat.getFont(context.applicationContext, R.font.sf_pro)
-}
-GlasmioIconProvider(symbolTypeface = symbolTypeface) {
-    GreetingScreen()
-}
-```
-
-The example uses `androidx.compose.ui.platform.LocalContext`, `androidx.core.content.res.ResourcesCompat`, and your application's `R`. A custom `GlasmioIconResolver` can supply your own vectors. See [symbol catalog and source builds](docs/components.md#sf-symbols-catalog) for asset selection.
-
-## Documentation
-
-- [Component catalog and examples](docs/components.md)
-- [Backdrop hosting and modal sampling](docs/backdrop.md)
-- [Native material rendering and automatic appearance](docs/native-materials.md)
-- [iOS glass loupe motion reference](docs/ios-loupe-motion.zh-CN.md) (Chinese)
-- [Migration from MeiloX](MIGRATION.md)
-- [Module and dependency boundaries](docs/migration-dependencies.md)
-- [Publishing](docs/releasing.md)
-- [Changelog](CHANGELOG.md)
-
-## License
-
-[Apache-2.0](LICENSE). Third-party dependencies and host-provided resources retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+## Profile & Instagram
+- Header bar is always black with the white chrome "Reel" wordmark (both themes).
+- Profile: banner + overlapping avatar, name, @handle, bio, stats, vault and settings rows.
+- Edit profile has an "Instagram username" field. The profile shows an `@username` button that opens your Instagram profile
+  (Instagram app if installed, otherwise the browser). No Instagram login or API is used by ReelVault.
+- Videos you save from Instagram (e.g. your own reels via the reel's ⋯ > Download, or Settings > Your activity > Download your information)
+  land in your phone storage and ReelVault finds them on the next scan.

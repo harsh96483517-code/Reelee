@@ -100,6 +100,13 @@ object K {
     val updateRepo = stringPreferencesKey("update_repo")
     val instagram = stringPreferencesKey("profile_instagram")
     val banner = stringPreferencesKey("profile_banner")
+    val subOn = booleanPreferencesKey("sub_on")
+    val subSize = floatPreferencesKey("sub_size")
+    val subColor = intPreferencesKey("sub_color")
+    val subBg = floatPreferencesKey("sub_bg")
+    val subPos = intPreferencesKey("sub_pos")            // 0 top, 1 center, 2 bottom
+    val bgAudio = booleanPreferencesKey("bg_audio")
+    val autoPip = booleanPreferencesKey("auto_pip")
 }
 
 data class Prefs(
@@ -123,6 +130,13 @@ data class Prefs(
     val updateRepo: String = "",
     val instagram: String = "",
     val banner: String = "",
+    val subOn: Boolean = true,
+    val subSize: Float = 18f,
+    val subColor: Int = 0xFFFFFFFF.toInt(),
+    val subBg: Float = 0.5f,
+    val subPos: Int = 2,
+    val bgAudio: Boolean = true,       // keep playing as audio when the app is minimized / screen is locked
+    val autoPip: Boolean = true,       // enter Picture-in-Picture when leaving the app while playing
 )
 
 class SettingsRepo(private val ctx: Context) {
@@ -140,6 +154,9 @@ class SettingsRepo(private val ctx: Context) {
                 updateRepo = p[K.updateRepo] ?: "",
                 instagram = p[K.instagram] ?: "",
                 banner = p[K.banner] ?: "",
+                subOn = p[K.subOn] ?: true, subSize = p[K.subSize] ?: 18f,
+                subColor = p[K.subColor] ?: 0xFFFFFFFF.toInt(), subBg = p[K.subBg] ?: 0.5f,
+                subPos = p[K.subPos] ?: 2, bgAudio = p[K.bgAudio] ?: true, autoPip = p[K.autoPip] ?: true,
             )
         }
 

@@ -3,7 +3,20 @@ package com.reelvault.app
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Color as AColor
+import android.os.Build
+import android.os.PowerManager
+import android.view.View
+import android.view.Window
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.Tracks
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
@@ -27,6 +40,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -71,7 +86,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
-private class PlayerState(val player: ExoPlayer) {
+internal class PlayerState(val player: ExoPlayer) {
     var pos by mutableLongStateOf(0L)
     var dur by mutableLongStateOf(0L)
     var playing by mutableStateOf(true)
@@ -83,9 +98,27 @@ private class PlayerState(val player: ExoPlayer) {
     var loop by mutableStateOf(true)
     var full by mutableStateOf(false)
     var showVol by mutableStateOf(false)
-    var fill by mutableStateOf(false)      // fill the screen (zoom) for portrait videos
+    var fill by mutableStateOf(true)      // fill the screen (zoom) for portrait videos
     var portrait by mutableStateOf(true)
     var onEnded: () -> Unit = {}
+
+    // subtitles
+    var cue by mutableStateOf("")
+    var tracks by mutableStateOf<List<TrackOpt>>(emptyList())
+    var subLabel by mutableStateOf<String?>(null)
+    var subMsg by mutableStateOf<String?>(null)
+    var showSubs by mutableStateOf(false)
+
+    // gesture brightness (window level; -1 = untouched)
+    var window: Window? = null
+    var briTarget by mutableFloatStateOf(-1f)
+    var showBri by mutableStateOf(false)
+    var draggingBri by mutableStateOf(false)
+
+    // picture-in-picture
+    var videoW by mutableIntStateOf(0)
+    var videoH by mutableIntStateOf(0)
+    var onPip: () -> Unit = {}
 
     /** Sound on/off for the playing reel, remembering the level to come back to. */
     fun toggleMute() {
@@ -114,42 +147,87 @@ fun ReelsScreen(vm: MainVm, req: PlayRequest, onClose: () -> Unit) {
     Mono.dark = true
     DisposableEffect(Unit) { onDispose { Mono.dark = prevDark } }
 
-    val player = remember {
-        ExoPlayer.Builder(ctx)
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(2000, 8000, 500, 1000).build())
-            .setHandleAudioBecomingNoisy(true)
-            .build().apply {
-                setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-            }
-    }
+    // The ONE shared player (also owned by the MediaSession service, so it survives minimizing / PiP).
+    val player = remember { PlayerHub.player(ctx) }
     val st = remember { PlayerState(player) }
-    val startPage = req.start.coerceIn(0, uris.lastIndex)
+    // Coming back to a session that kept playing in the background: re-attach instead of reloading.
+    val resume = remember { PlayerHub.isLoaded(uris) }
+    val startPage = remember { if (resume) player.currentMediaItemIndex.coerceIn(0, uris.lastIndex) else req.start.coerceIn(0, uris.lastIndex) }
     val pager = rememberPagerState(initialPage = startPage) { uris.size }
     var cur by remember { mutableIntStateOf(startPage) }
+    val subOn = rememberUpdatedState(prefs.subOn)
 
     fun resumePos(uri: String): Long {
         val e = byUri[uri] ?: return 0L
         return if (prefs.remember && e.positionMs > 2000 && e.positionMs < e.durationMs - 3000) e.positionMs else 0L
     }
 
-    // Player setup / teardown + immersive mode
+    /** Explicit close (back / hide): stop the sound, remove the notification, release the service. */
+    val close: () -> Unit = {
+        vm.savePosition(uris[cur], player.currentPosition, player.duration)
+        PlayerHub.stopAndClear(ctx)
+        onClose()
+    }
+
+    // Listeners + immersive mode
     DisposableEffect(Unit) {
+        PlayerHub.active = req
+        st.window = activity.window
         st.speed = prefs.speed
-        st.loop = prefs.loop && !req.autoNext
-        player.repeatMode = if (st.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        player.setMediaItems(uris.map { MediaItem.fromUri(it) }, startPage, resumePos(uris[startPage]))
-        player.setPlaybackSpeed(st.speed)
-        player.prepare()
-        player.playWhenReady = true
-        vm.setLast(uris[startPage])
+        if (resume) {
+            st.loop = player.repeatMode == Player.REPEAT_MODE_ONE
+            st.speed = player.playbackParameters.speed
+            st.volume = player.volume
+            st.paused = !player.playWhenReady
+            st.playing = player.isPlaying
+        } else {
+            st.loop = prefs.loop && !req.autoNext
+            player.repeatMode = if (st.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            st.volume = 1f; player.volume = 1f
+        }
+        PlayerHub.setVideoEnabled(true)
+        Subs.setEnabled(player, prefs.subOn)
+        PlaybackLink.connect(ctx)               // binds PlaybackService -> media notification while playing
 
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { st.playing = isPlaying }
+            // Also fires for notification / PiP / Bluetooth / audio-focus pauses, so the UI always matches.
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { st.paused = !playWhenReady }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) st.portrait = videoSize.width <= videoSize.height
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    st.portrait = videoSize.width <= videoSize.height
+                    st.videoW = (videoSize.width * videoSize.pixelWidthHeightRatio).toInt().coerceAtLeast(1)
+                    st.videoH = videoSize.height
+                }
             }
             override fun onPlayerError(error: PlaybackException) { st.error = "This video can't be played on this device." }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) st.onEnded() }
+            override fun onCues(cueGroup: CueGroup) {
+                st.cue = cueGroup.cues.mapNotNull { it.text?.toString()?.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+            }
+            override fun onTracksChanged(tracks: Tracks) {
+                val opts = Subs.textTracks(tracks)
+                st.tracks = opts
+                if (subOn.value && opts.isNotEmpty() && opts.none { it.selected }) {
+                    Subs.select(player, opts.firstOrNull { it.label == st.subLabel } ?: opts.first())
+                }
+            }
+            // Next / Previous from the notification, lock screen or headset: keep the pager in step.
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
+                val idx = player.currentMediaItemIndex
+                if (idx != cur && idx in uris.indices) {
+                    vm.savePosition(uris[cur], st.pos, st.dur)
+                    cur = idx; st.error = null; st.cue = ""
+                    vm.setLast(uris[idx])
+                    scope.launch {
+                        val sf = Subs.find(ctx, uris[idx], byUri[uris[idx]]?.name)
+                        st.subLabel = sf?.label; st.subMsg = null
+                        Subs.applyToCurrent(player, idx, sf, onlyIfMissing = true)
+                    }
+                    scope.launch { pager.animateScrollToPage(idx) }
+                }
+            }
         }
         player.addListener(listener)
 
@@ -158,18 +236,98 @@ fun ReelsScreen(vm: MainVm, req: PlayRequest, onClose: () -> Unit) {
         controller.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
             vm.savePosition(uris[cur], player.currentPosition, player.duration)
-            player.pause()
             player.removeListener(listener)
-            player.release()
+            // Never released here: the player belongs to PlayerHub. Only a locked app stops its sound.
+            if (AppLock.locked) player.pause()
+            resetWindowBrightness(activity.window)
+            st.briTarget = -1f
+            PipHub.clear(activity)
             controller.show(WindowInsetsCompat.Type.systemBars())
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
-    st.onEnded = { if (cur + 1 < uris.size) scope.launch { pager.animateScrollToPage(cur + 1) } }
+    // Load the playlist (the first video's subtitle is attached up front, so there is no restart).
+    LaunchedEffect(Unit) {
+        if (resume) return@LaunchedEffect
+        val first = uris[startPage]
+        val sf = Subs.find(ctx, first, byUri[first]?.name)
+        st.subLabel = sf?.label
+        val items = uris.mapIndexed { i, u ->
+            val m = PlayerHub.mediaItem(u, byUri[u], prefs.name.ifBlank { prefs.handle })
+            if (i == startPage && sf != null) with(Subs) { m.withSub(sf) } else m
+        }
+        player.setMediaItems(items, startPage, resumePos(first))
+        PlayerHub.loaded = uris
+        player.setPlaybackSpeed(st.speed)
+        player.prepare()
+        player.playWhenReady = true
+        vm.setLast(first)
+    }
+    if (resume) LaunchedEffect(Unit) {
+        val u = uris[cur]
+        val sf = Subs.find(ctx, u, byUri[u]?.name)
+        st.subLabel = sf?.label
+    }
 
-    // Opening another app (or leaving the player) must not keep the audio running.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { player.pause(); st.paused = true }
+    st.onEnded = { if (cur + 1 < uris.size) scope.launch { pager.animateScrollToPage(cur + 1) } }
+    st.onPip = { PipHub.enter(activity, st.playing, st.videoW, st.videoH) }
+
+    // Subtitles on/off (pref) -> text renderer
+    LaunchedEffect(prefs.subOn) { Subs.setEnabled(player, prefs.subOn) }
+
+    // Picture-in-picture: aspect ratio, play/pause action, auto-enter on Home (Android 12+)
+    DisposableEffect(Unit) { PipHub.enabled = true; onDispose { PipHub.enabled = false } }
+    LaunchedEffect(st.playing, st.videoW, st.videoH, prefs.autoPip) {
+        PipHub.autoPip = prefs.autoPip
+        PipHub.update(activity, st.playing, st.videoW, st.videoH)
+    }
+
+    // Android 13+: ask once for the notification permission used by the media notification.
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 && prefs.bgAudio &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            val sp = ctx.getSharedPreferences("rv", Context.MODE_PRIVATE)
+            if (!sp.getBoolean("notif_asked", false)) {
+                sp.edit().putBoolean("notif_asked", true).apply()
+                AppLock.bypass(); notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Manual subtitle file (SRT / ASS / SSA / VTT) from device storage
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val name = Subs.displayName(ctx, uri) ?: "subtitle"
+            try {
+                val sf = Subs.import(ctx, uris[cur], uri, name)
+                st.subLabel = sf.label; st.subMsg = null
+                Subs.applyToCurrent(player, cur, sf, onlyIfMissing = false)
+                vm.setPref { it[K.subOn] = true }
+                Subs.setEnabled(player, true)
+            } catch (e: Exception) {
+                st.subMsg = e.message ?: "Couldn't load that subtitle file."
+            }
+        }
+    }
+
+    // Minimized / screen locked / another app: keep the sound (background audio), drop the video decoding.
+    // If the PiP window itself was dismissed (screen still on), the user is done with it: pause.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        val interactive = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+        when {
+            activity.isInPictureInPictureMode && interactive -> player.pause()
+            !prefs.bgAudio -> player.pause()
+            else -> PlayerHub.setVideoEnabled(false)
+        }
+        st.paused = !player.playWhenReady
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        PlayerHub.setVideoEnabled(true)
+        st.paused = !player.playWhenReady
+    }
 
     // Swipe navigation
     LaunchedEffect(pager) {
@@ -179,6 +337,10 @@ fun ReelsScreen(vm: MainVm, req: PlayRequest, onClose: () -> Unit) {
                 cur = page
                 st.error = null
                 st.paused = false
+                st.cue = ""
+                val sf = Subs.find(ctx, uris[page], byUri[uris[page]]?.name)
+                st.subLabel = sf?.label; st.subMsg = null
+                Subs.attachUpcoming(player, page, sf)
                 player.seekTo(page, resumePos(uris[page]))
                 if (player.playbackState == Player.STATE_IDLE) player.prepare()
                 player.play()
@@ -198,14 +360,29 @@ fun ReelsScreen(vm: MainVm, req: PlayRequest, onClose: () -> Unit) {
         activity.requestedOrientation =
             if (st.full) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
-    BackHandler { if (st.full) st.full = false else onClose() }
+    BackHandler { if (st.full) st.full = false else close() }
+    BackHandler(enabled = st.showSubs) { st.showSubs = false }
 
     CompositionLocalProvider(LocalHaze provides null, LocalDark provides true) {
         MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(onSurface = Color.White, surface = Color(0xFF1C1C1C), surfaceContainer = Color(0xFF1C1C1C))) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             VerticalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 0, key = { uris[it] }) { page ->
-                ReelPage(uris[page], byUri[uris[page]], page == pager.settledPage, st, vm, prefs, onClose)
+                ReelPage(uris[page], byUri[uris[page]], page == pager.settledPage, st, vm, prefs, close)
             }
+            if (st.showSubs && !PipHub.inPip) SubtitleSheet(
+                st, prefs, vm, hasPlayer = true,
+                onLoadFile = { AppLock.bypass(); picker.launch(arrayOf("*/*")) },
+                onRemove = {
+                    scope.launch {
+                        Subs.remove(ctx, uris[cur])
+                        val auto = Subs.find(ctx, uris[cur], byUri[uris[cur]]?.name)
+                        st.subLabel = auto?.label
+                        Subs.applyToCurrent(player, cur, auto, onlyIfMissing = false)
+                    }
+                },
+                onSelect = { Subs.select(player, it); vm.setPref { p -> p[K.subOn] = true } },
+                onClose = { st.showSubs = false },
+            )
         }
         }
     }
@@ -240,7 +417,7 @@ private fun ReelPage(
             )
         }
     ) {
-        Thumb(uri, Modifier.fillMaxSize(), if (st.fill && (!isCur || st.portrait)) ContentScale.Crop else ContentScale.Fit)
+        Thumb(uri, Modifier.fillMaxSize(), if (!PipHub.inPip && st.fill && (!isCur || st.portrait)) ContentScale.Crop else ContentScale.Fit)
         if (isCur) AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { c ->
@@ -249,15 +426,17 @@ private fun ReelPage(
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setShutterBackgroundColor(AColor.TRANSPARENT)
                     setKeepContentOnPlayerReset(true)
+                    subtitleView?.visibility = View.GONE     // subtitles are drawn by SubtitleOverlay (any script, full styling)
                 }
             },
             update = {
                 it.player = st.player
-                it.resizeMode = if (st.fill && st.portrait) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                it.resizeMode = if (!PipHub.inPip && st.fill && st.portrait) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
             },
             onRelease = { it.player = null },
         )
 
+        if (!PipHub.inPip) {
         // scrims
         Box(Modifier.fillMaxWidth().height(170.dp).align(Alignment.TopCenter)
             .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent))))
@@ -283,12 +462,17 @@ private fun ReelPage(
             exit = fadeOut() + scaleOut(),
         ) { Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(120.dp)) }
 
+        if (isCur) SubtitleOverlay(st, prefs)     // above the scrims so the text is never dimmed
+        if (isCur) {
+            BrightnessZone(st, Modifier.align(Alignment.CenterStart).padding(top = 40.dp))
+            BrightnessIndicator(st, Modifier.align(Alignment.CenterStart))
+        }
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp, vertical = 10.dp)) {
             // Top bar
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassIconButton(Icons.Rounded.ArrowBack, "Back", onBack, size = 42.dp, tint = Color.White)
-                Text("ReelVault", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                Text("ReelVault", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Box {
                     GlassChip("${st.speed}x".replace(".0x", "x"), { speedMenu = true }, icon = Icons.Rounded.Speed)
                     GlassMenu(speedMenu, { speedMenu = false }) {
@@ -300,6 +484,10 @@ private fun ReelPage(
                         }
                     }
                 }
+                GlassIconButton(if (prefs.subOn) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionDisabled, "Subtitles",
+                    { st.showSubs = true }, size = 42.dp, tint = Color.White)
+                if (PipHub.supported(ctx)) GlassIconButton(Icons.Rounded.PictureInPictureAlt, "Picture in picture",
+                    { st.onPip() }, size = 42.dp, tint = Color.White)
                 // Tap: volume slider. Long press: mute / unmute.
                 GlassIconButton(if (st.volume == 0f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Volume",
                     { st.showVol = !st.showVol }, size = 42.dp, tint = Color.White,
@@ -362,6 +550,14 @@ private fun ReelPage(
                                     st.player.repeatMode = if (st.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                                     moreMenu = false
                                 }, leadingIcon = { Icon(Icons.Rounded.Repeat, null) })
+                                DropdownMenuItem({ Text("Subtitles…") }, { moreMenu = false; st.showSubs = true },
+                                    leadingIcon = { Icon(Icons.Rounded.Subtitles, null) })
+                                DropdownMenuItem({ Text(if (prefs.bgAudio) "Background audio: on" else "Background audio: off") }, {
+                                    vm.setPref { it[K.bgAudio] = !prefs.bgAudio }; moreMenu = false
+                                }, leadingIcon = { Icon(Icons.Rounded.Headphones, null) })
+                                DropdownMenuItem({ Text(if (prefs.autoPip) "Auto PiP: on" else "Auto PiP: off") }, {
+                                    vm.setPref { it[K.autoPip] = !prefs.autoPip }; moreMenu = false
+                                }, leadingIcon = { Icon(Icons.Rounded.PictureInPictureAlt, null) })
                                 DropdownMenuItem({ Text("Hide reel") }, {
                                     moreMenu = false; vm.hide(listOf(uri)); onBack()
                                 }, leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null) })
@@ -393,6 +589,7 @@ private fun ReelPage(
                 }
             }
         }
+        } // !PipHub.inPip
     }
 
     if (info && e != null) AlertDialog(
